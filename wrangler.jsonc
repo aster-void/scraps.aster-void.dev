@@ -1,0 +1,14 @@
+{
+	"$schema": "node_modules/wrangler/config-schema.json",
+	"name": "scraps-aster-void-dev",
+	"compatibility_date": "2026-12-30",
+	"assets": {
+		"directory": "./build"
+	},
+	"routes": [
+		{
+			"pattern": "scraps.aster-void.dev",
+			"custom_domain": true
+		}
+	]
+}
