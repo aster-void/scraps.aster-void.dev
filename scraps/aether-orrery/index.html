@@ -1,0 +1,514 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Aether Orrery</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #02030a;
+    color: #e8eefc;
+    font-family: ui-monospace, 'SF Mono', 'Cascadia Code', Menlo, Consolas, monospace;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    cursor: grab;
+    touch-action: none;
+  }
+  canvas.dragging { cursor: grabbing; }
+  .hud {
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    padding: clamp(18px, 3vw, 34px);
+    text-shadow: 0 1px 10px rgba(0, 0, 0, 0.7);
+  }
+  .top {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 16px;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    letter-spacing: 0.24em;
+    font-size: clamp(11px, 1.1vw, 13px);
+    font-weight: 600;
+  }
+  .brand i {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #8fe6ff;
+    box-shadow: 0 0 14px #5bd5ff, 0 0 36px rgba(120, 200, 255, 0.7);
+    flex: 0 0 auto;
+  }
+  .meta {
+    text-align: right;
+    color: rgba(220, 232, 255, 0.52);
+    font-size: clamp(9px, 0.85vw, 10.5px);
+    letter-spacing: 0.16em;
+    line-height: 1.8;
+  }
+  .bottom {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-end;
+    gap: 16px;
+    color: rgba(220, 232, 255, 0.55);
+    font-size: clamp(9px, 0.9vw, 11px);
+    letter-spacing: 0.13em;
+  }
+  .bottom .hint { text-align: right; }
+  .error {
+    position: fixed;
+    inset: 0;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    background: #02030a;
+    color: #ffc9d4;
+    white-space: pre-wrap;
+    font-size: 12px;
+    line-height: 1.6;
+  }
+</style>
+</head>
+<body>
+<canvas id="c" aria-label="Interactive 3D raymarched orrery"></canvas>
+<div class="hud">
+  <div class="top">
+    <div class="brand"><i></i><span>AETHER ORRERY</span></div>
+    <div class="meta">PROCEDURAL RAYMARCH<br>WEBGL2 / SINGLE HTML</div>
+  </div>
+  <div class="bottom">
+    <div>SCENE 01 · NO EXTERNAL ASSETS</div>
+    <div class="hint">DRAG TO ORBIT · SCROLL TO ZOOM<br>CLICK TO PULSE</div>
+  </div>
+</div>
+<div class="error" id="err"></div>
+<script>
+(() => {
+  const canvas = document.getElementById('c');
+  const errBox = document.getElementById('err');
+  const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, powerPreference: 'high-performance' });
+  function fail(msg) {
+    errBox.style.display = 'flex';
+    errBox.textContent = msg;
+    throw new Error(msg);
+  }
+  if (!gl) fail('WebGL2 is not available in this browser.');
+
+  const vert = `#version 300 es
+  in vec2 aPos;
+  void main() { gl_Position = vec4(aPos, 0.0, 1.0); }`;
+
+  const frag = `#version 300 es
+  precision highp float;
+
+  uniform vec2 uRes;
+  uniform float uTime;
+  uniform vec2 uOrbit;
+  uniform float uZoom;
+  uniform float uPulse;
+  out vec4 outColor;
+
+  #define TAU 6.28318530718
+
+  mat3 rotX(float a) { float c = cos(a), s = sin(a); return mat3(1.,0.,0., 0.,c,s, 0.,-s,c); }
+  mat3 rotY(float a) { float c = cos(a), s = sin(a); return mat3(c,0.,-s, 0.,1.,0., s,0.,c); }
+  mat3 rotZ(float a) { float c = cos(a), s = sin(a); return mat3(c,s,0., -s,c,0., 0.,0.,1.); }
+
+  float hash21(vec2 p) {
+    p = fract(p * vec2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
+  }
+
+  float turb(vec3 p) {
+    float v = 0.0;
+    float a = 0.55;
+    for (int i = 0; i < 4; i++) {
+      v += a * sin(p.x + sin(p.y * 1.31) * 1.4)
+               * sin(p.y * 1.17 + cos(p.z * 1.53))
+               * sin(p.z * 1.23 + sin(p.x * 0.91));
+      p = p.yzx * 1.63 + vec3(1.7, 3.1, 4.3);
+      a *= 0.55;
+    }
+    return v;
+  }
+
+  float sdTorus(vec3 p, vec2 t) {
+    vec2 q = vec2(length(p.xz) - t.x, p.y);
+    return length(q) - t.y;
+  }
+
+  mat3 ring1Mat(float t) {
+    return rotY(t * 0.32) * rotX(0.95 + 0.12 * sin(t * 0.37));
+  }
+  mat3 ring2Mat(float t) {
+    return rotY(-t * 0.23 + 0.7) * rotZ(1.22 + 0.10 * cos(t * 0.29)) * rotX(0.16);
+  }
+  mat3 ring3Mat(float t) {
+    return rotX(t * 0.19 + 1.1) * rotY(0.5) * rotZ(0.35 + 0.16 * sin(t * 0.31));
+  }
+  mat3 ringMat(int id, float t) {
+    if (id == 2) return ring1Mat(t);
+    if (id == 3) return ring2Mat(t);
+    return ring3Mat(t);
+  }
+
+  vec2 map(vec3 p) {
+    float t = uTime;
+    float dc = length(p) - 0.62;
+    dc += 0.014 * sin(p.x * 11.0 + t * 1.6)
+              * sin(p.y * 9.0 - t * 1.1)
+              * sin(p.z * 10.0 + t * 0.8);
+    vec2 res = vec2(dc * 0.9, 1.0);
+
+    vec3 q = ring1Mat(t) * p;
+    float d = sdTorus(q, vec2(1.25, 0.055));
+    if (d < res.x) res = vec2(d, 2.0);
+
+    q = ring2Mat(t) * p;
+    d = sdTorus(q, vec2(1.67, 0.045));
+    if (d < res.x) res = vec2(d, 3.0);
+
+    q = ring3Mat(t) * p;
+    d = sdTorus(q, vec2(2.12, 0.035));
+    if (d < res.x) res = vec2(d, 4.0);
+
+    // Orbiting beads, one on each ring plus an opposite companion.
+    vec3 local, world;
+    local = vec3(cos(t * 0.9), 0.0, sin(t * 0.9)) * 1.25;
+    world = transpose(ring1Mat(t)) * local;
+    d = length(p - world) - 0.065;
+    if (d < res.x) res = vec2(d, 5.0);
+
+    local = vec3(cos(-t * 0.7 + 2.8), 0.0, sin(-t * 0.7 + 2.8)) * 1.25;
+    world = transpose(ring1Mat(t)) * local;
+    d = length(p - world) - 0.045;
+    if (d < res.x) res = vec2(d, 5.0);
+
+    local = vec3(cos(-t * 0.65 + 1.0), 0.0, sin(-t * 0.65 + 1.0)) * 1.67;
+    world = transpose(ring2Mat(t)) * local;
+    d = length(p - world) - 0.07;
+    if (d < res.x) res = vec2(d, 6.0);
+
+    local = vec3(cos(t * 0.5 + 2.0), 0.0, sin(t * 0.5 + 2.0)) * 2.12;
+    world = transpose(ring3Mat(t)) * local;
+    d = length(p - world) - 0.06;
+    if (d < res.x) res = vec2(d, 7.0);
+
+    return res;
+  }
+
+  vec3 calcNormal(vec3 p) {
+    vec2 e = vec2(1.0, -1.0) * 0.0012;
+    return normalize(
+      e.xyy * map(p + e.xyy).x +
+      e.yyx * map(p + e.yyx).x +
+      e.yxy * map(p + e.yxy).x +
+      e.xxx * map(p + e.xxx).x
+    );
+  }
+
+  float calcAO(vec3 p, vec3 n) {
+    float occ = 0.0;
+    float sca = 1.0;
+    for (int i = 0; i < 4; i++) {
+      float h = 0.025 + 0.12 * float(i);
+      float d = map(p + n * h).x;
+      occ += (h - d) * sca;
+      sca *= 0.7;
+    }
+    return clamp(1.0 - 1.4 * occ, 0.0, 1.0);
+  }
+
+  vec3 background(vec3 rd) {
+    float t = uTime;
+    vec3 col = mix(vec3(0.0025, 0.0035, 0.011), vec3(0.008, 0.007, 0.023), smoothstep(-0.7, 0.9, rd.y));
+
+    float neb = 0.5 + 0.5 * turb(rd * 2.3 + vec3(0.0, t * 0.015, 0.0));
+    float theta0 = atan(rd.z, rd.x);
+    float band = exp(-pow((rd.y - 0.14 * sin(theta0 * 2.0 + t * 0.1)) * 3.0, 2.0));
+    vec3 nebCol = mix(vec3(0.075, 0.022, 0.16), vec3(0.014, 0.10, 0.19), neb);
+    col += nebCol * (0.07 + 0.27 * band) * smoothstep(0.2, 0.88, neb);
+
+    float theta = atan(rd.z, rd.x);
+    float phi = asin(clamp(rd.y, -1.0, 1.0));
+    vec2 uv = vec2(theta / TAU, phi / 3.14159265);
+
+    for (int i = 0; i < 2; i++) {
+      float scale = i == 0 ? 58.0 : 112.0;
+      vec2 st = uv * scale;
+      vec2 cell = floor(st);
+      vec2 f = fract(st) - 0.5;
+      float rnd = hash21(cell + float(i) * 13.7);
+      vec2 off = (vec2(hash21(cell + 1.3), hash21(cell + 9.1)) - 0.5) * 0.72;
+      float d = length(f - off);
+      float star = smoothstep(0.06, 0.0, d);
+      float tw = 0.62 + 0.38 * sin(t * 1.8 + rnd * 40.0);
+      vec3 sc = mix(vec3(0.72, 0.86, 1.0), vec3(1.0, 0.8, 0.56), hash21(cell + 4.4));
+      col += sc * star * tw * (i == 0 ? 0.85 : 0.45) * step(0.72, rnd);
+    }
+
+    return col;
+  }
+
+  vec3 coreEmission(vec3 p, vec3 n, vec3 v) {
+    float t = uTime * 0.65;
+    vec3 q = p * 3.4;
+    float f1 = turb(q + vec3(0.0, t * 0.5, 0.0));
+    float f2 = turb(q * 1.7 - vec3(t * 0.35, 0.0, t * 0.2));
+
+    vec3 a = vec3(0.02, 0.36, 1.0);
+    vec3 b = vec3(0.85, 0.06, 0.58);
+    vec3 c = vec3(1.0, 0.48, 0.10);
+    vec3 col = mix(a, b, smoothstep(-0.55, 0.55, f1));
+    col = mix(col, c, smoothstep(0.12, 0.85, f2) * 0.55);
+
+    float veins = pow(abs(sin(f1 * 7.0 + f2 * 5.0 + t * 1.5)), 10.0);
+    col = col * (0.62 + 0.42 * f1) + c * veins * 1.0;
+
+    float fres = pow(1.0 - max(dot(n, v), 0.0), 2.4);
+    col += mix(a, c, 0.45) * fres * 1.1;
+    col *= 1.0 + 0.4 * uPulse;
+    return col;
+  }
+
+  vec3 shadeRing(vec3 p, vec3 n, vec3 rd, int id) {
+    vec3 q = ringMat(id, uTime) * p;
+    float ang = atan(q.z, q.x);
+    vec3 accent = id == 2 ? vec3(0.18, 0.80, 1.0)
+                : id == 3 ? vec3(1.0, 0.34, 0.76)
+                          : vec3(1.0, 0.70, 0.28);
+    vec3 base = vec3(0.035, 0.042, 0.06);
+    vec3 v = -rd;
+    float ndv = max(dot(n, v), 0.0);
+    float fres = pow(1.0 - ndv, 3.0);
+    vec3 R = reflect(rd, n);
+    vec3 env = background(R);
+
+    vec3 L = normalize(vec3(-0.45, 0.85, 0.5));
+    float dif = max(dot(n, L), 0.0);
+    vec3 H = normalize(L - rd);
+    float spec = pow(max(dot(n, H), 0.0), 90.0);
+
+    float toCore = 1.0 / (0.4 + dot(p, p) * 0.35);
+    float coreSide = max(dot(n, normalize(-p)), 0.0) * toCore;
+
+    float tick = pow(max(sin(ang * 32.0 + float(id) * 1.7), 0.0), 24.0);
+    float groove = pow(max(sin(ang * 8.0 + 1.3), 0.0), 2.0) * 0.07;
+
+    vec3 col = base * (0.25 + 0.75 * dif);
+    col += accent * (tick * 0.9 + groove);
+    col += accent * spec * 1.8;
+    col += env * 0.75 * (0.25 + 0.75 * fres);
+    col += mix(accent, vec3(1.0, 0.85, 0.7), 0.5) * coreSide * (1.25 + fres * 1.1);
+    col += accent * fres * 0.7;
+    return col;
+  }
+
+  vec3 beadColor(int id) {
+    if (id == 5) return vec3(0.24, 0.90, 1.0);
+    if (id == 6) return vec3(1.0, 0.34, 0.80);
+    return vec3(1.0, 0.78, 0.34);
+  }
+
+  vec3 aces(vec3 x) {
+    return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+  }
+
+  void main() {
+    vec2 p = (gl_FragCoord.xy * 2.0 - uRes) / uRes.y;
+    float yaw = uOrbit.x;
+    float pitch = uOrbit.y;
+    float dist = 5.6 / uZoom;
+    vec3 ro = vec3(sin(yaw) * cos(pitch), sin(pitch), cos(yaw) * cos(pitch)) * dist;
+    vec3 forward = normalize(-ro);
+    vec3 right = normalize(cross(forward, vec3(0.0, 1.0, 0.0)));
+    vec3 up = cross(right, forward);
+    vec3 rd = normalize(forward * 1.55 + right * p.x + up * p.y);
+
+    float t = 0.0;
+    float mat = 0.0;
+    bool hit = false;
+    for (int i = 0; i < 100; i++) {
+      vec3 pos = ro + rd * t;
+      vec2 h = map(pos);
+      if (h.x < 0.001) {
+        hit = true;
+        mat = h.y;
+        break;
+      }
+      t += h.x * 0.9;
+      if (t > 32.0) break;
+    }
+
+    vec3 col;
+    if (hit) {
+      vec3 pos = ro + rd * t;
+      vec3 n = calcNormal(pos);
+      vec3 v = -rd;
+      int id = int(mat + 0.5);
+      float ao = calcAO(pos, n);
+
+      if (id == 1) {
+        col = coreEmission(pos, n, v) * (0.65 + 0.35 * ao);
+      } else if (id >= 2 && id <= 4) {
+        col = shadeRing(pos, n, rd, id) * (0.55 + 0.45 * ao);
+      } else {
+        vec3 bc = beadColor(id);
+        float ndv = max(dot(n, v), 0.0);
+        col = bc * (2.2 + 2.2 * pow(1.0 - ndv, 2.0)) * (0.75 + 0.25 * ao);
+      }
+    } else {
+      col = background(rd);
+    }
+
+    // Volumetric halo around the core, sampled by closest approach.
+    float tca = max(-dot(ro, rd), 0.0);
+    vec3 cp = ro + rd * tca;
+    float dorigin = length(cp);
+    float halo = exp(-dorigin * 1.85) * 0.24 + exp(-dorigin * 4.6) * 0.16;
+    vec3 haloCol = mix(vec3(0.24, 0.56, 1.0), vec3(0.86, 0.32, 0.92), 0.5 + 0.5 * sin(uTime * 0.22));
+    col += haloCol * halo * (hit ? 0.24 : 1.0);
+
+    col *= 1.0 + 0.18 * uPulse;
+    col = aces(col * 1.12);
+    col = pow(col, vec3(1.0 / 2.2));
+
+    vec2 q = gl_FragCoord.xy / uRes;
+    col *= 0.58 + 0.42 * pow(16.0 * q.x * q.y * (1.0 - q.x) * (1.0 - q.y), 0.22);
+    col += (hash21(gl_FragCoord.xy + fract(uTime)) - 0.5) / 170.0;
+
+    outColor = vec4(col, 1.0);
+  }`;
+
+  function compile(type, source) {
+    const sh = gl.createShader(type);
+    gl.shaderSource(sh, source);
+    gl.compileShader(sh);
+    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+      fail('Shader compile error:\n' + gl.getShaderInfoLog(sh));
+    }
+    return sh;
+  }
+
+  const prog = gl.createProgram();
+  gl.attachShader(prog, compile(gl.VERTEX_SHADER, vert));
+  gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, frag));
+  gl.linkProgram(prog);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+    fail('Program link error:\n' + gl.getProgramInfoLog(prog));
+  }
+  gl.useProgram(prog);
+
+  const buf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+  const aPos = gl.getAttribLocation(prog, 'aPos');
+  gl.enableVertexAttribArray(aPos);
+  gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
+
+  const uRes = gl.getUniformLocation(prog, 'uRes');
+  const uTime = gl.getUniformLocation(prog, 'uTime');
+  const uOrbit = gl.getUniformLocation(prog, 'uOrbit');
+  const uZoom = gl.getUniformLocation(prog, 'uZoom');
+  const uPulse = gl.getUniformLocation(prog, 'uPulse');
+
+  let yaw = 0.62, pitch = 0.30, zoom = 1.0;
+  let targetYaw = yaw, targetPitch = pitch, targetZoom = zoom;
+  let dragging = false, lastX = 0, lastY = 0, moved = 0, pulse = 0;
+  let lastTime = performance.now();
+
+  function resize() {
+    const w = innerWidth, h = innerHeight;
+    const raw = Math.min(devicePixelRatio || 1, 1.5);
+    let cw = Math.floor(w * raw), ch = Math.floor(h * raw);
+    const maxDim = 1200;
+    const m = Math.max(cw, ch);
+    if (m > maxDim) {
+      cw = Math.floor(cw * maxDim / m);
+      ch = Math.floor(ch * maxDim / m);
+    }
+    if (canvas.width !== cw || canvas.height !== ch) {
+      canvas.width = cw;
+      canvas.height = ch;
+      gl.viewport(0, 0, cw, ch);
+    }
+  }
+  addEventListener('resize', resize);
+  resize();
+
+  canvas.addEventListener('pointerdown', (e) => {
+    dragging = true;
+    moved = 0;
+    lastX = e.clientX;
+    lastY = e.clientY;
+    canvas.classList.add('dragging');
+    canvas.setPointerCapture(e.pointerId);
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    if (!dragging) return;
+    const dx = e.clientX - lastX;
+    const dy = e.clientY - lastY;
+    lastX = e.clientX;
+    lastY = e.clientY;
+    moved += Math.abs(dx) + Math.abs(dy);
+    targetYaw -= dx * 0.0065;
+    targetPitch = Math.max(-1.15, Math.min(1.15, targetPitch + dy * 0.0055));
+  });
+  function endDrag(e) {
+    if (!dragging) return;
+    dragging = false;
+    canvas.classList.remove('dragging');
+    if (moved < 6) pulse = 1.0;
+    try { canvas.releasePointerCapture(e.pointerId); } catch {}
+  }
+  canvas.addEventListener('pointerup', endDrag);
+  canvas.addEventListener('pointercancel', endDrag);
+  canvas.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    targetZoom = Math.max(0.72, Math.min(1.75, targetZoom * Math.exp(-e.deltaY * 0.0011)));
+  }, { passive: false });
+
+  function frame(now) {
+    const dt = Math.min((now - lastTime) / 1000, 0.05);
+    lastTime = now;
+    if (!dragging) targetYaw += dt * 0.11;
+    const k = 1.0 - Math.exp(-dt * 6.5);
+    yaw += (targetYaw - yaw) * k;
+    pitch += (targetPitch - pitch) * k;
+    zoom += (targetZoom - zoom) * k;
+    pulse *= Math.exp(-dt * 2.7);
+
+    gl.uniform2f(uRes, canvas.width, canvas.height);
+    gl.uniform1f(uTime, (now - started) / 1000);
+    gl.uniform2f(uOrbit, yaw, pitch);
+    gl.uniform1f(uZoom, zoom);
+    gl.uniform1f(uPulse, pulse);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    requestAnimationFrame(frame);
+  }
+  const started = performance.now();
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
