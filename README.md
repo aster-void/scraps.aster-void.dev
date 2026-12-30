@@ -10,7 +10,7 @@ Create `scraps/<slug>/` with:
 - `screenshot.png` — screenshot for the index card
 - `meta.json` — `{"title": "...", "description": "...", "date": "YYYY-MM-DD"}`
 
-Run `node scripts/check.ts` before committing. Then commit and push to `main`; Cloudflare Workers builds and deploys the site.
+Run `node scripts/check.ts` before committing. Then commit and push to `main`; Cloudflare Workers Builds automatically builds and deploys the site.
 
 The index page reads `scraps/*/meta.json` at build time. Each scrap is served at `https://scraps.aster-void.dev/<slug>/`.
 
